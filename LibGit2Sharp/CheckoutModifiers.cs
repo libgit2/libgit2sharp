@@ -18,5 +18,11 @@ namespace LibGit2Sharp
         /// This will throw away local changes.
         /// </summary>
         Force,
+
+        /// <summary>
+        /// Leave in-use directories in place when they cannot be removed after their contents are removed.
+        /// This does not ignore failures to remove files.
+        /// </summary>
+        SkipLockedDirectories,
     }
 }

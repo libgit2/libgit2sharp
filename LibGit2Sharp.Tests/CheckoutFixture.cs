@@ -1,7 +1,10 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using LibGit2Sharp.Core;
 using LibGit2Sharp.Tests.TestHelpers;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using Xunit.Extensions;
 
@@ -13,6 +16,10 @@ namespace LibGit2Sharp.Tests
         private const string originalFileContent = "Hello";
         private const string alternateFileContent = "There again";
         private const string otherBranchName = "other";
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string fileName, uint desiredAccess, FileShare shareMode,
+            IntPtr securityAttributes, FileMode creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
 
         [Theory]
         [InlineData("i-do-numbers")]
@@ -195,6 +202,101 @@ namespace LibGit2Sharp.Tests
                 // Verify working directory is updated
                 Assert.False(repo.RetrieveStatus().IsDirty);
                 Assert.False(File.Exists(newFileFullPath));
+            }
+        }
+
+        [SkippableFact]
+        public void SkipLockedDirectoriesCompletesCheckoutWithLockedDirectory()
+        {
+            Skip.IfNot(Platform.OperatingSystem == OperatingSystemType.Windows, "Windows directory locking test.");
+
+            string repoPath = InitNewRepository();
+            using (var repo = new Repository(repoPath))
+            {
+                PopulateBasicRepository(repo);
+                string filePath = Touch(repo.Info.WorkingDirectory, "locked/file.txt", "content");
+                Commands.Stage(repo, filePath);
+                repo.Commit("Add directory", Constants.Signature, Constants.Signature);
+
+                string directoryPath = Path.GetDirectoryName(filePath);
+                using (SafeFileHandle handle = CreateFile(directoryPath, 0, FileShare.None,
+                    IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero))
+                {
+                    Assert.True(!handle.IsInvalid, $"Unable to lock directory: {Marshal.GetLastWin32Error()}");
+
+                    var options = new CheckoutOptions
+                    {
+                        CheckoutModifiers = CheckoutModifiers.SkipLockedDirectories,
+                    };
+
+                    Commands.Checkout(repo, otherBranchName, options);
+
+                    Assert.Equal(otherBranchName, repo.Head.FriendlyName);
+                    Assert.False(File.Exists(filePath));
+                    Assert.False(repo.RetrieveStatus().IsDirty);
+                }
+            }
+        }
+
+        [SkippableFact]
+        public void SkipLockedDirectoriesDoesNotIgnoreLockedFiles()
+        {
+            Skip.IfNot(Platform.OperatingSystem == OperatingSystemType.Windows, "Windows file locking test.");
+
+            string repoPath = InitNewRepository();
+            using (var repo = new Repository(repoPath))
+            {
+                PopulateBasicRepository(repo);
+                string filePath = Touch(repo.Info.WorkingDirectory, "locked/file.txt", "content");
+                Commands.Stage(repo, filePath);
+                repo.Commit("Add file", Constants.Signature, Constants.Signature);
+
+                using (File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    var options = new CheckoutOptions { CheckoutModifiers = CheckoutModifiers.SkipLockedDirectories };
+                    Assert.ThrowsAny<LibGit2SharpException>(() => Commands.Checkout(repo, otherBranchName, options));
+                    Assert.NotEqual(otherBranchName, repo.Head.FriendlyName);
+                    Assert.True(File.Exists(filePath));
+                }
+            }
+        }
+
+        [Fact]
+        public void SkipLockedDirectoriesPreservesOrdinaryCheckoutBehavior()
+        {
+            string repoPath = InitNewRepository();
+            using (var repo = new Repository(repoPath))
+            {
+                PopulateBasicRepository(repo);
+
+                var options = new CheckoutOptions
+                {
+                    CheckoutModifiers = CheckoutModifiers.SkipLockedDirectories,
+                };
+
+                Commands.Checkout(repo, otherBranchName, options);
+
+                Assert.Equal(otherBranchName, repo.Head.FriendlyName);
+                Assert.False(repo.RetrieveStatus().IsDirty);
+            }
+        }
+
+        [Fact]
+        public void SkipLockedDirectoriesDoesNotForceConflictingChanges()
+        {
+            string repoPath = InitNewRepository();
+            using (var repo = new Repository(repoPath))
+            {
+                PopulateBasicRepository(repo);
+                Touch(repo.Info.WorkingDirectory, originalFilePath, alternateFileContent);
+                Commands.Stage(repo, originalFilePath);
+                repo.Commit("Change file", Constants.Signature, Constants.Signature);
+                Touch(repo.Info.WorkingDirectory, originalFilePath, "local changes");
+
+                var options = new CheckoutOptions { CheckoutModifiers = CheckoutModifiers.SkipLockedDirectories };
+                Assert.Throws<CheckoutConflictException>(() => Commands.Checkout(repo, otherBranchName, options));
+                Assert.Equal("local changes", File.ReadAllText(Path.Combine(repo.Info.WorkingDirectory, originalFilePath)));
+                Assert.NotEqual(otherBranchName, repo.Head.FriendlyName);
             }
         }
 
