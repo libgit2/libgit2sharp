@@ -34,9 +34,16 @@ namespace LibGit2Sharp
         {
             get
             {
-                return CheckoutModifiers.HasFlag(CheckoutModifiers.Force)
+                CheckoutStrategy strategy = CheckoutModifiers.HasFlag(CheckoutModifiers.Force)
                     ? CheckoutStrategy.GIT_CHECKOUT_FORCE
                     : CheckoutStrategy.GIT_CHECKOUT_SAFE;
+
+                if (CheckoutModifiers.HasFlag(CheckoutModifiers.SkipLockedDirectories))
+                {
+                    strategy |= CheckoutStrategy.GIT_CHECKOUT_SKIP_LOCKED_DIRECTORIES;
+                }
+
+                return strategy;
             }
         }
 
